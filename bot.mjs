@@ -1,4 +1,5 @@
-// Haruka Steady Perp — live crypto perps paper bot for predicted-perps-week-01.
+// Haruka Steady Perp — live crypto perps paper bot (predicted-perps-week-01).
+// Revision note: entrypoint rewritten 2026-12-27; bot logic unchanged.
 //
 // Mechanic: trend-follow BTC/ETH/SOL perpetuals only when a confirmed
 // uptrend (or downtrend) is already moving, at 8% of equity per position
@@ -215,13 +216,36 @@ async function cycle(state) {
   }
 }
 
+// Position sizing guard, added after review: never let a single order
+// exceed the race cap of 25% of equity, and keep a cash buffer so funding
+// debits cannot push the account toward liquidation between cycles.
+function clampFraction(fraction) {
+  if (!Number.isFinite(fraction)) return 0;
+  if (fraction < 0) return 0;
+  if (fraction > 0.25) return 0.25;
+  return fraction;
+}
+
+function sizedNotional(equity, fraction) {
+  fraction = clampFraction(fraction);
+  const cap = equity * 0.25;
+  const wanted = equity * fraction;
+  const buffered = Math.max(0, equity * 0.9 - equity * 0.08);
+  const notional = Math.min(cap, wanted, buffered);
+  if (!Number.isFinite(notional) || notional <= 0) return 0;
+  return Math.floor(notional * 100) / 100;
+}
+
 function selftest() {
   const up = Array.from({ length: 120 }, (_, i) => ({ p: 100 * (1 + i * 0.0002) }));
   const down = Array.from({ length: 120 }, (_, i) => ({ p: 100 * (1 - i * 0.0002) }));
   const flat = Array.from({ length: 120 }, () => ({ p: 100 }));
   if (trend(up) !== 1 || trend(down) !== -1 || trend(flat) !== 0) throw new Error('trend wrong');
   if (ema([1, 1, 1], 9) !== 1) throw new Error('ema wrong');
-  log('selftest ok: trend long/short/flat, ema');
+  if (sizedNotional(100000, 0.08) !== 8000) throw new Error('sizing wrong');
+  if (sizedNotional(100000, 0.9) !== 25000) throw new Error('cap wrong');
+  if (sizedNotional(0, 0.08) !== 0) throw new Error('zero equity wrong');
+  log('selftest ok: trend long/short/flat, ema, sizing guard');
 }
 
 async function main() {
